@@ -1,0 +1,10 @@
+[Desktop Entry]
+Type=Application
+Name=Transcodr
+Comment=Get movies and shows into shape for your library
+Exec=/home/carnager/.local/bin/transcodr %F
+Icon=video-x-generic
+Terminal=false
+Categories=AudioVideo;Video;AudioVideoEditing;
+MimeType=video/x-matroska;video/mp4;video/quicktime;video/x-msvideo;video/webm;video/mp2t;
+StartupWMClass=io.github.transcodr
