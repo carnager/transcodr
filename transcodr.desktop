@@ -2,7 +2,7 @@
 Type=Application
 Name=Transcodr
 Comment=Get movies and shows into shape for your library
-Exec=/home/carnager/.local/bin/transcodr %F
+Exec=transcodr %F
 Icon=video-x-generic
 Terminal=false
 Categories=AudioVideo;Video;AudioVideoEditing;
