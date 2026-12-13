@@ -96,9 +96,13 @@ pub fn analyze(media: &MediaInfo, cfg: &EncodingConfig, caps: &Caps, cancel: &Ca
     }
     let subs = plan::resolve_subs(media, cfg, &cfg.output.container, &Default::default());
     let ocr = subs.iter().filter(|s| s.ov.action == SubAction::OcrSrt).count();
+    let sub_converted = subs.iter().filter(|s| s.ov.action == SubAction::ConvertSrt).count();
+    let sub_dropped = subs.iter().filter(|s| s.ov.action == SubAction::Drop).count();
     if ocr > 0 {
         reasons.push(format!("{ocr} picture subtitle track(s) can become searchable SRT text."));
     }
+    let audio_transcoded = audio.iter().any(|a| a.ov.keep && a.ov.codec != "copy");
+    let needs_remux = audio_saving > 30 << 20 || audio_transcoded || ocr > 0 || sub_converted > 0 || sub_dropped > 0 || dropped > 0;
 
     let Some(v) = media.video.as_ref() else {
         return Ok(Analysis {
@@ -163,7 +167,7 @@ pub fn analyze(media: &MediaInfo, cfg: &EncodingConfig, caps: &Caps, cancel: &Ca
         (Verdict::Transcode, format!("Re-encode — saves about {pct:.0}% ({})", format_bytes(total)), Some((codec, crf, preset)))
     } else {
         reasons.insert(0, format!("{desc} — already efficient; copying avoids quality loss."));
-        if audio_saving > 30 << 20 || ocr > 0 || dropped > 0 {
+        if needs_remux {
             (Verdict::CopyVideo, format!("Copy video, clean up audio/subs — saves {}", format_bytes(audio_saving)), None)
         } else {
             (Verdict::AlreadyGood, "Already in good shape — nothing worth re-encoding".into(), None)

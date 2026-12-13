@@ -225,8 +225,17 @@ pub fn resolve_audio(media: &MediaInfo, cfg: &EncodingConfig, container: &str, o
         } else {
             let lossless = matches!(a.codec.as_str(), "truehd" | "mlp" | "flac" | "alac" | "wavpack") || a.codec.starts_with("pcm_");
             let huge = lossless || a.codec == "dts" || a.bitrate_bps >= r.huge_threshold_kbps as u64 * 1000;
+            let already_target_opus = target_codec == "libopus"
+                && a.codec == "opus"
+                && (!r.downmix_to_stereo || a.channels <= 2)
+                && a.bitrate_bps > 0
+                && a.bitrate_bps <= ((if r.downmix_to_stereo || a.channels <= 2 { r.stereo_kbps } else { r.surround_kbps }) as u64 + 32) * 1000;
             let (need, why) = if r.policy == "transcode_all" {
-                (true, format!("Policy: transcode all → {target_codec}"))
+                if already_target_opus {
+                    (false, "Already compact Opus — copy".to_string())
+                } else {
+                    (true, format!("Policy: transcode all → {target_codec}"))
+                }
             } else if container == "webm" && !matches!(a.codec.as_str(), "opus" | "vorbis") {
                 (true, "WebM needs Opus".to_string())
             } else if container == "mp4" && !MP4_AUDIO_OK.contains(&a.codec.as_str()) {
@@ -266,10 +275,40 @@ pub fn resolve_audio(media: &MediaInfo, cfg: &EncodingConfig, container: &str, o
     out
 }
 
+fn subtitle_preference_score(s: &SubtitleStream) -> i32 {
+    let t = s.title.to_lowercase();
+    let mut score = 0;
+    if t.contains("commentary") || t.contains("kommentar") || t.contains("director") || t.contains("regisseur") || t.contains("trivia") {
+        score -= 100;
+    }
+    if t.contains("sdh")
+        || t.contains("hearing")
+        || t.contains("hörgesch")
+        || t.contains("hoergesch")
+        || t.contains("geschädigt")
+        || t.contains("closed caption")
+        || t == "cc"
+        || t.ends_with(" cc")
+        || t.ends_with("(cc)")
+        || t.ends_with("(hi)")
+    {
+        score -= 20;
+    }
+    if matches!(s.codec.as_str(), "subrip" | "srt") {
+        score += 15;
+    } else if !s.is_bitmap {
+        score += 10;
+    }
+    if s.is_default {
+        score += 3;
+    }
+    score
+}
+
 pub fn resolve_subs(media: &MediaInfo, cfg: &EncodingConfig, container: &str, ovs: &BTreeMap<u32, SubOverride>) -> Vec<ResolvedSub> {
     let r = &cfg.subtitles;
     let keep: Vec<String> = r.keep_languages.iter().map(|l| normalize_lang(l)).collect();
-    media
+    let mut out: Vec<ResolvedSub> = media
         .subtitles
         .iter()
         .map(|s| {
@@ -303,7 +342,40 @@ pub fn resolve_subs(media: &MediaInfo, cfg: &EncodingConfig, container: &str, ov
                 reason,
             }
         })
-        .collect()
+        .collect();
+
+    if r.one_per_language {
+        // Keep at most one forced and one full track per language (respecting manual overrides).
+        let mut best: std::collections::HashMap<(String, bool), (usize, i32)> = std::collections::HashMap::new();
+        for (idx, item) in out.iter().enumerate() {
+            if item.ov.action == SubAction::Drop || ovs.contains_key(&item.src.index) {
+                continue;
+            }
+            let key = (item.src.language.clone(), item.ov.is_forced);
+            let score = subtitle_preference_score(&item.src);
+            match best.get(&key) {
+                Some(&(_, best_score)) if score <= best_score => {}
+                _ => {
+                    best.insert(key, (idx, score));
+                }
+            }
+        }
+        for (idx, item) in out.iter_mut().enumerate() {
+            if item.ov.action == SubAction::Drop || ovs.contains_key(&item.src.index) {
+                continue;
+            }
+            let key = (item.src.language.clone(), item.ov.is_forced);
+            if let Some(&(winner, _)) = best.get(&key)
+                && winner != idx
+            {
+                let variant = if item.ov.is_forced { "forced" } else { "full" };
+                item.ov.action = SubAction::Drop;
+                item.ov.is_default = false;
+                item.reason = format!("Duplicate {} {} subtitle", lang_name(&item.src.language), variant);
+            }
+        }
+    }
+    out
 }
 
 // ---------------------------------------------------------------------------
@@ -1158,5 +1230,67 @@ mod interleave_regression {
         assert_eq!(probe.attachments.len(), 1);
         assert_eq!(probe.attachments[0].filename, "x.nfo");
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn movies_preset_opus_stereo_128_and_one_sub_per_lang_variant() {
+        let presets = crate::store::builtin_presets();
+        let movies = presets.iter().find(|p| p.id == "movies").expect("movies preset");
+        let tv = presets.iter().find(|p| p.id == "tvshows").expect("tvshows preset");
+        assert_eq!(movies.config.video.resolution_cap, "1080p");
+        assert_eq!(tv.config.video.resolution_cap, "720p");
+        assert_eq!(movies.config.audio.transcode_codec, "libopus");
+        assert_eq!(movies.config.audio.stereo_kbps, 128);
+        assert!(movies.config.audio.downmix_to_stereo);
+        assert_eq!(movies.config.subtitles.ocr.engine, OcrEngine::Claude);
+        assert!(movies.config.subtitles.convert_text_to_srt);
+        assert!(movies.config.subtitles.one_per_language);
+
+        let media = MediaInfo {
+            path: "/tmp/test.mkv".into(),
+            file_name: "test.mkv".into(),
+            size_bytes: 8_000_000_000,
+            duration_sec: 7200.0,
+            bitrate_bps: 8_888_888,
+            format_name: "matroska".into(),
+            video: None,
+            audio: vec![
+                AudioStream { index: 1, codec: "eac3".into(), language: "deu".into(), title: "".into(), channels: 6, channel_layout: "5.1".into(), bitrate_bps: 640_000, estimated_bytes: 576_000_000, is_default: true },
+                AudioStream { index: 2, codec: "dts".into(), language: "eng".into(), title: "".into(), channels: 6, channel_layout: "5.1".into(), bitrate_bps: 1_509_000, estimated_bytes: 1_358_000_000, is_default: false },
+                AudioStream { index: 3, codec: "ac3".into(), language: "fra".into(), title: "".into(), channels: 6, channel_layout: "5.1".into(), bitrate_bps: 448_000, estimated_bytes: 400_000_000, is_default: false },
+            ],
+            subtitles: vec![
+                SubtitleStream { index: 4, order: 0, codec: "hdmv_pgs_subtitle".into(), language: "deu".into(), title: "Forced".into(), is_bitmap: true, is_default: true, is_forced: true },
+                SubtitleStream { index: 5, order: 1, codec: "hdmv_pgs_subtitle".into(), language: "deu".into(), title: "Forced Alt".into(), is_bitmap: true, is_default: false, is_forced: true },
+                SubtitleStream { index: 6, order: 2, codec: "hdmv_pgs_subtitle".into(), language: "deu".into(), title: "SDH".into(), is_bitmap: true, is_default: false, is_forced: false },
+                SubtitleStream { index: 7, order: 3, codec: "ass".into(), language: "deu".into(), title: "Full".into(), is_bitmap: false, is_default: false, is_forced: false },
+                SubtitleStream { index: 8, order: 4, codec: "hdmv_pgs_subtitle".into(), language: "eng".into(), title: "Forced".into(), is_bitmap: true, is_default: false, is_forced: true },
+                SubtitleStream { index: 9, order: 5, codec: "subrip".into(), language: "eng".into(), title: "Commentary".into(), is_bitmap: false, is_default: false, is_forced: false },
+                SubtitleStream { index: 10, order: 6, codec: "hdmv_pgs_subtitle".into(), language: "eng".into(), title: "".into(), is_bitmap: true, is_default: false, is_forced: false },
+                SubtitleStream { index: 11, order: 7, codec: "subrip".into(), language: "fra".into(), title: "".into(), is_bitmap: false, is_default: false, is_forced: false },
+            ],
+            attachments: vec![],
+            chapter_count: 0,
+        };
+
+        let aud = resolve_audio(&media, &movies.config, "mkv", &BTreeMap::new(), 7200.0);
+        let kept_aud: Vec<_> = aud.iter().filter(|a| a.ov.keep).collect();
+        assert_eq!(kept_aud.len(), 2);
+        for a in kept_aud {
+            assert_eq!(a.ov.codec, "libopus");
+            assert_eq!(a.ov.bitrate_kbps, 128);
+            assert_eq!(a.ov.channels, Some(2));
+        }
+
+        let subs = resolve_subs(&media, &movies.config, "mkv", &BTreeMap::new());
+        let kept_subs: Vec<_> = subs.iter().filter(|s| s.ov.action != SubAction::Drop).collect();
+        assert_eq!(kept_subs.len(), 4, "expected 1 forced+1 full each for deu & eng: {kept_subs:?}");
+        // Track 4 (deu forced PGS -> OCR), Track 7 (deu full ASS -> SRT), Track 8 (eng forced PGS -> OCR), Track 10 (eng full PGS -> OCR; Commentary track 9 dropped!)
+        let ids: Vec<u32> = kept_subs.iter().map(|s| s.src.index).collect();
+        assert_eq!(ids, vec![4, 7, 8, 10]);
+        assert_eq!(kept_subs[0].ov.action, SubAction::OcrSrt);
+        assert_eq!(kept_subs[1].ov.action, SubAction::ConvertSrt);
+        assert_eq!(kept_subs[2].ov.action, SubAction::OcrSrt);
+        assert_eq!(kept_subs[3].ov.action, SubAction::OcrSrt);
     }
 }

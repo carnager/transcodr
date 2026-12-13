@@ -198,14 +198,16 @@ pub fn parse_probe_json(path: &str, data: &Value, fs_size: u64) -> Result<MediaI
                 });
             }
             "subtitle" => {
+                let title = tag(st, "title");
+                let is_forced = disp(st, "forced") || title.to_ascii_lowercase().contains("forced");
                 subtitles.push(SubtitleStream {
                     index,
                     order: subtitles.len() as u32,
                     is_bitmap: BITMAP_SUBS.contains(&codec.as_str()),
                     language: normalize_lang(&tag(st, "language")),
-                    title: tag(st, "title"),
+                    title,
                     is_default: disp(st, "default"),
-                    is_forced: disp(st, "forced"),
+                    is_forced,
                     codec,
                 });
             }

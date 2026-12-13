@@ -172,6 +172,8 @@ pub struct SubtitleRules {
     pub ocr_bitmap: bool,
     pub ocr: OcrOptions,
     pub keep_original_on_ocr_fail: bool,
+    /// Keep at most one forced and one full subtitle track per language.
+    pub one_per_language: bool,
 }
 
 impl Default for SubtitleRules {
@@ -184,6 +186,7 @@ impl Default for SubtitleRules {
             ocr_bitmap: true,
             ocr: OcrOptions::default(),
             keep_original_on_ocr_fail: true,
+            one_per_language: false,
         }
     }
 }

@@ -70,7 +70,7 @@ impl Default for Settings {
     fn default() -> Self {
         Self {
             theme: "system".into(),
-            last_preset: "library-hevc".into(),
+            last_preset: "movies".into(),
             last_dir: String::new(),
             last_output_dir: String::new(),
             window_width: 1280,
@@ -113,14 +113,49 @@ fn preset(id: &str, name: &str, desc: &str, f: impl FnOnce(&mut EncodingConfig))
     Preset { id: id.into(), name: name.into(), description: desc.into(), built_in: true, config }
 }
 
+fn apply_popcorn_audio_subs(c: &mut EncodingConfig) {
+    c.audio.keep_languages = vec!["deu".into(), "eng".into()];
+    c.audio.policy = "transcode_all".into();
+    c.audio.transcode_codec = "libopus".into();
+    c.audio.downmix_to_stereo = true;
+    c.audio.stereo_kbps = 128;
+
+    c.subtitles.keep_languages = vec!["deu".into(), "eng".into()];
+    c.subtitles.keep_forced_any_language = false;
+    c.subtitles.policy = "smart_text".into();
+    c.subtitles.convert_text_to_srt = true;
+    c.subtitles.ocr_bitmap = true;
+    c.subtitles.ocr.engine = OcrEngine::Claude;
+    c.subtitles.one_per_language = true;
+}
+
 /// Built-ins live in code so improvements reach existing users; they're never written to disk.
 pub fn builtin_presets() -> Vec<Preset> {
     vec![
-        preset("library-hevc", "Movies · HEVC 1080p", "x265 10-bit CRF 21, German/English audio & subs, picture subs to SRT", |_| {}),
-        preset("tv-hevc-720", "TV episodes · HEVC 720p", "x265 10-bit CRF 22 at 720p — small files for series", |c| {
-            c.video.resolution_cap = "720p".into();
-            c.video.crf = 22;
-        }),
+        preset(
+            "movies",
+            "Movies · HEVC 1080p",
+            "x265 10-bit 1080p CRF 21, DEU/ENG Opus stereo 128k, 1 forced + 1 full DEU/ENG SRT (Claude OCR)",
+            |c| {
+                c.video.codec = "libx265".into();
+                c.video.resolution_cap = "1080p".into();
+                c.video.crf = 21;
+                c.video.ten_bit = true;
+                apply_popcorn_audio_subs(c);
+            },
+        ),
+        preset(
+            "tvshows",
+            "TV Shows · HEVC 720p",
+            "x265 10-bit 720p CRF 22, DEU/ENG Opus stereo 128k, 1 forced + 1 full DEU/ENG SRT (Claude OCR)",
+            |c| {
+                c.video.codec = "libx265".into();
+                c.video.resolution_cap = "720p".into();
+                c.video.crf = 22;
+                c.video.ten_bit = true;
+                apply_popcorn_audio_subs(c);
+            },
+        ),
         preset("gpu-hevc", "Fast · GPU HEVC", "VAAPI hardware HEVC — much faster, somewhat larger files", |c| {
             c.video.codec = "hevc_vaapi".into();
             c.video.crf = 24;
@@ -167,7 +202,12 @@ impl PresetStore {
     }
 
     pub fn get(&self, id: &str) -> Option<&Preset> {
-        self.presets.iter().find(|p| p.id == id)
+        let canonical = match id.trim().to_ascii_lowercase().as_str() {
+            "library-hevc" | "movie" | "movies" => "movies",
+            "tv-hevc-720" | "tv" | "tvshow" | "tvshows" | "show" | "shows" => "tvshows",
+            _ => id,
+        };
+        self.presets.iter().find(|p| p.id == canonical || p.id == id)
     }
 
     fn save(&self) -> Result<()> {

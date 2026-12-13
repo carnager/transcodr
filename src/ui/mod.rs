@@ -429,8 +429,8 @@ impl App {
             let mut st = self.state.borrow_mut();
             let mut preset_id = st.settings.last_preset.clone();
             // Episodes default to the TV preset unless the user picked something else.
-            if preset_id == "library-hevc" && looks_like_episode(&media.file_name) {
-                preset_id = "tv-hevc-720".into();
+            if (preset_id == "movies" || preset_id == "library-hevc") && looks_like_episode(&media.file_name) {
+                preset_id = "tvshows".into();
             }
             let preset = st.presets.get(&preset_id).or_else(|| st.presets.all().first()).cloned().unwrap();
             let mut config = preset.config.clone();
